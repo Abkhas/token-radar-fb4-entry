@@ -1,8 +1,9 @@
 // Token Radar's dashboard. It reads window.RADAR (written beside dashboard/ by main.ts) and renders
 // the cover with its model and farm panels, the ranked board with its filter, page size and detail
 // drawer, the bracket table and curve, the coefficients and the weight ladders, the ablation with its
-// honest numbers, the ten-step farm route with its economics, the 758-protocol ledger, the ghost list
-// and the live-token set. No network: every byte it shows is in data.js.
+// honest numbers, the ten-step farm route with its economics, the Farm Desk with its sliders, day
+// table, exposure and CSV export, the 758-protocol ledger, the ghost list and the live-token set. No
+// network: every byte it shows is in data.js.
 (function () {
   'use strict';
 
@@ -97,15 +98,15 @@
       '</dl>' +
       '<p class="target">' + esc(f.target) + '</p>' +
       '<p class="note">The receipt is a claim on the deposit, not a token: the airdrop is the return. Open the Farm plan tab for the ten steps.</p></div>' +
-      '<div class="card panel"><h2>PROOF <span class="faint">held out, then multiplied back</span></h2>' +
-      '<p class="formula">fit on ' + (cal.live_n - 1) + ', predict the one left out</p>' +
+      '<div class="card panel"><h2>PROOF <span class="faint">the evidence, then the method</span></h2>' +
+      '<p class="formula">' + finalA.median_log_error.toFixed(3) + ' median log10 error · ' + pct(finalA.within_2x) + ' within 2x · rank ' + finalA.rank_correlation.toFixed(3) + ' over ' + cal.live_n + ' held-out tokens</p>' +
       '<dl class="kv">' +
-      '<dt>Held-out error</dt><dd>' + finalA.median_log_error.toFixed(3) + ' median log10 over ' + cal.live_n + ' protocols (flat median ' + flatA.median_log_error.toFixed(3) + ')</dd>' +
-      '<dt>Within 2x</dt><dd>' + pct(finalA.within_2x) + ' of them, rank correlation ' + finalA.rank_correlation.toFixed(3) + '</dd>' +
+      '<dt>Held-out error</dt><dd>' + finalA.median_log_error.toFixed(3) + ' median, ' + finalA.p90_log_error.toFixed(3) + ' p90; the flat median gives ' + flatA.median_log_error.toFixed(3) + '</dd>' +
+      '<dt>Within 2x</dt><dd>' + pct(finalA.within_2x) + ' of the ' + cal.live_n + ' tokens, Spearman rank ' + finalA.rank_correlation.toFixed(3) + '</dd>' +
       '<dt>Calibration</dt><dd>' + fmtMult(cal.global_median) + ' median multiple over ' + cal.live_n + ' live tokens, ' + cal.knots.length + ' brackets</dd>' +
       '<dt>Multiplies back</dt><dd>' + check + ' of ' + DATA.rows.length + ' rows: TVL × curve × peer × growth × age = implied value</dd>' +
       '</dl>' +
-      '<p class="note">Every row carries its own factors: open one on the board to read its proof, its peer odds and its fork band.</p></div>' +
+      '<p class="note">Every number is a held-out one: fit on ' + (cal.live_n - 1) + ' live tokens, predict the one left out, for all ' + cal.live_n + '. Each row carries its own factors too: open one on the board to read its proof, its peer odds and its fork band.</p></div>' +
       '<div class="card panel"><h2>LEDGER <span class="faint">' + DATA.ledger.total + ' protocols, one bucket each</span></h2>' +
       '<p class="formula">the snapshot, reconciled line by line</p>' +
       '<dl class="kv">' +
@@ -120,6 +121,7 @@
     { id: 'brackets', label: 'Brackets', n: cal.knots.length },
     { id: 'ablation', label: 'Ablation', n: DATA.ablation.length },
     { id: 'farm', label: 'Farm plan', n: DATA.farm.matches },
+    { id: 'desk', label: 'Farm Desk', n: null },
     { id: 'ledger', label: 'Ledger', n: DATA.ledger.total },
     { id: 'ghosts', label: 'Ghosts', n: DATA.ghost_size },
     { id: 'live', label: 'Live tokens', n: DATA.live.length }
@@ -127,7 +129,7 @@
   var tabs = document.getElementById('tabs');
   function drawTabs() {
     tabs.innerHTML = TABS.map(function (t) {
-      return '<button role="tab" data-tab="' + t.id + '" aria-selected="' + (state.tab === t.id) + '">' + esc(t.label) + '<span class="n">' + t.n + '</span></button>';
+      return '<button role="tab" data-tab="' + t.id + '" aria-selected="' + (state.tab === t.id) + '">' + esc(t.label) + (t.n === null ? '' : '<span class="n">' + t.n + '</span>') + '</button>';
     }).join('');
   }
   tabs.addEventListener('click', function (e) {
@@ -263,9 +265,10 @@
       '<h3 id="detail-title">' + esc(r.name) + '</h3>' +
       '<div class="sub">#' + r.rank + ' · ' + esc(r.category || 'Other') + ' · ' + esc(r.chains.join(', ') || 'no chain listed') + ' · tracked ' + fmtAge(r.age_days) + '</div>' +
       '<div class="grid">' +
-      '<div class="box"><h4>Proof: the page does the arithmetic</h4><div class="proof">' +
-      fmtWhole(p.tvl_usd) + ' TVL<br>× ' + p.multiple.toFixed(4) + ' size curve<br>× ' + p.peer_multiplier.toFixed(4) + ' peer odds<br>× ' + p.growth_multiplier.toFixed(4) + ' 7d growth<br>× ' + p.age_multiplier.toFixed(4) + ' age<br>= <b>' + fmtWhole(again) + '</b> implied value' +
-      (again === r.implied_value_usd ? ' <span class="ok">matches the board</span>' : ' <span class="bad">DRIFT</span>') +
+      '<div class="box"><h4>Proof: the evidence, then the arithmetic</h4><div class="proof">' +
+      'the board says <b>' + fmtWhole(r.implied_value_usd) + '</b>; the page recomputes ' + fmtWhole(again) + ' ' +
+      (again === r.implied_value_usd ? '<span class="ok">matches the board</span>' : '<span class="bad">DRIFT</span>') +
+      '<br><span class="faint">' + fmtWhole(p.tvl_usd) + ' TVL × ' + p.multiple.toFixed(4) + ' curve × ' + p.peer_multiplier.toFixed(4) + ' peer × ' + p.growth_multiplier.toFixed(4) + ' growth × ' + p.age_multiplier.toFixed(4) + ' age</span>' +
       '</div></div>' +
       '<div class="box"><h4>Peer odds</h4><div class="proof">' +
       esc(r.peer.group) + ', ' + r.peer.n + ' live peers<br>' + r.peer.above + ' trade above the curve (' + pct(r.peer.share_above) + ')<br>log odds ' + r.peer.log_odds.toFixed(3) + ' × weight ' + M.peer_weight + ' × shrink ' + (r.peer.n / (r.peer.n + M.peer_shrink)).toFixed(3) + '<br>= <b>' + r.peer.multiplier.toFixed(4) + '</b> peer multiplier' +
@@ -420,6 +423,142 @@
       '<p class="note">pays: even the peer band\'s p25 clears break-even. maybe: only its p75 does. thin: neither does, so the airdrop has to be larger than the peer band to pay for the gas.</p></div></div>';
   }
 
+  // ---- farm desk --------------------------------------------------------------------------
+  // The desk is the farm route made adjustable: five sliders, a day-by-day table, the exposure and
+  // the CSV export. The build writes the starting desk into data.js; every slider move recomputes
+  // the same formulas here, in the page, with no network.
+  var DESK = DATA.desk;
+  var desk = { slug: DESK.slug, deposit: DESK.sliders[0].value, multiple: DESK.sliders[1].value, hold: DESK.sliders[2].value, gas_week: 2, minutes: 10, dirty: false };
+
+  function deskRow(slug) { return rowBySlug[slug] || DATA.rows[0]; }
+
+  function seedDesk(slug) {
+    var e = deskRow(slug).economics;
+    desk.slug = slug;
+    desk.deposit = e.deposit_usd;
+    desk.multiple = e.model_multiple;
+    desk.hold = e.hold_days;
+    desk.gas_week = 2;
+    desk.minutes = 10;
+    desk.dirty = slug !== DESK.slug;
+  }
+
+  function deskDays(deposit, multiple, holdDays, gasWeek, minutes) {
+    var token = Math.max(1, Math.round(deposit * multiple));
+    var days = [];
+    var gasCum = 0, minsCum = 0;
+    for (var day = 0; day <= holdDays; day++) {
+      var action = 'hold: the position sits, nothing to sign', gas = 0, mins = 0;
+      if (day === 0) { action = 'size the position, deposit, keep the receipt'; gas = 9; mins = 75; }
+      else if (day === holdDays) { action = 'last weekly action, then claim from the source, redeem the receipt, unwind'; gas = gasWeek + 3; mins = minutes; }
+      else if (day % 7 === 0) { action = 'weekly action: route the receipt, check it counts'; gas = gasWeek; mins = minutes; }
+      gasCum += gas;
+      minsCum += mins;
+      var airdrop = Math.round(token * (day / holdDays));
+      days.push({ day: day, action: action, gas_usd: gas, gas_cum_usd: gasCum, hours_cum: Math.round(minsCum / 60 * 100) / 100, airdrop_usd: airdrop, net_usd: airdrop - gasCum });
+    }
+    return days;
+  }
+
+  function deskCsv(days) {
+    return ['day,action,gas_usd,gas_cum_usd,hours_cum,airdrop_usd,net_usd'].concat(days.map(function (d) {
+      return [d.day, '"' + d.action.replace(/"/g, '""') + '"', d.gas_usd, d.gas_cum_usd, d.hours_cum, d.airdrop_usd, d.net_usd].join(',');
+    })).join('\n') + '\n';
+  }
+
+  function deskCompute() {
+    if (!desk.dirty) return DESK;
+    var hold = Math.min(desk.hold, 45);
+    var days = deskDays(desk.deposit, desk.multiple, hold, desk.gas_week, desk.minutes);
+    var last = days[days.length - 1];
+    var beDay = null;
+    for (var i = 0; i < days.length; i++) if (days[i].net_usd >= 0) { beDay = days[i].day; break; }
+    return {
+      slug: desk.slug,
+      name: deskRow(desk.slug).name,
+      hold_days: hold,
+      days: days,
+      gas_usd: last.gas_cum_usd,
+      active_hours: last.hours_cum,
+      token_value_usd: last.airdrop_usd,
+      net_usd: last.net_usd,
+      net_per_hour_usd: last.hours_cum > 0 ? Math.round(last.net_usd / last.hours_cum) : 0,
+      break_even_multiple: Math.round((last.gas_cum_usd / desk.deposit) * 1e6) / 1e6,
+      break_even_day: beDay,
+      exposure_usd: desk.deposit + last.gas_cum_usd,
+      max_loss_usd: last.gas_cum_usd,
+      csv: deskCsv(days)
+    };
+  }
+
+  function deskValueText(key) {
+    if (key === 'deposit') return '$' + desk.deposit;
+    if (key === 'multiple') return 'x' + desk.multiple.toFixed(3);
+    if (key === 'hold') return desk.hold + ' days (' + Math.ceil(desk.hold / 7) + ' weekly actions)';
+    if (key === 'gas_week') return '$' + desk.gas_week;
+    return desk.minutes + ' min';
+  }
+
+  function renderDesk(m) {
+    document.getElementById('desk-summary').innerHTML =
+      '<dt>Position</dt><dd>' + esc(m.name) + ', held ' + m.hold_days + ' days</dd>' +
+      '<dt>Gas</dt><dd>$' + m.gas_usd + ' over the hold, $' + desk.gas_week + ' a week action</dd>' +
+      '<dt>Your time</dt><dd>' + m.active_hours + ' h</dd>' +
+      '<dt>Airdrop</dt><dd>$' + m.token_value_usd + ' at x' + desk.multiple.toFixed(3) + '</dd>' +
+      '<dt>Net</dt><dd><b class="' + (m.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(m.net_usd) + '</b>, ' + signedUsd(m.net_per_hour_usd) + ' an hour</dd>' +
+      '<dt>Break-even</dt><dd>x' + m.break_even_multiple.toFixed(3) + ', ' + (m.break_even_day === null ? 'not inside the hold' : 'day ' + m.break_even_day) + '</dd>' +
+      '<dt>Exposure</dt><dd>$' + m.exposure_usd + ' tied up (deposit $' + desk.deposit + ' + gas $' + m.gas_usd + ')</dd>' +
+      '<dt>Max loss</dt><dd>$' + m.max_loss_usd + ': the gas alone, the receipt returns the deposit</dd>';
+    document.getElementById('desk-days').innerHTML = '<p class="daymeta">' + m.hold_days + ' days · ' + Math.ceil(m.hold_days / 7) + ' weekly actions · net is the airdrop to date minus the gas to date</p>' +
+      '<table><thead><tr><th class="num">Day</th><th>What happens</th><th class="num">Gas</th><th class="num">Gas to date</th><th class="num">Hours to date</th><th class="num">Airdrop</th><th class="num">Net</th></tr></thead><tbody>' +
+      m.days.map(function (d) {
+        var be = m.break_even_day === d.day ? ' be' : '';
+        return '<tr class="' + (d.gas_usd === 0 ? 'hold' : 'act') + be + '"><td class="num">' + d.day + '</td><td>' + esc(d.action) + '</td><td class="num">' + (d.gas_usd === 0 ? '·' : '$' + d.gas_usd) + '</td><td class="num">$' + d.gas_cum_usd + '</td><td class="num">' + d.hours_cum + '</td><td class="num">$' + d.airdrop_usd + '</td><td class="num ' + (d.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(d.net_usd) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+    document.getElementById('desk-csv').value = m.csv;
+  }
+
+  function drawDesk() {
+    var m = deskCompute();
+    app.innerHTML = '<div class="desk">' +
+      '<div class="card"><h2>Farm Desk <span class="faint">one gentle position, adjustable</span></h2>' +
+      '<p class="lead">One gentle position, adjustable. The receipt is a claim on the deposit, so the gas is the whole cost and the airdrop is the return. The desk starts at the build\'s numbers in data.js and recomputes in the page on every slider move.</p>' +
+      '<div class="row pick"><select id="desk-row" aria-label="The desk\'s row">' + DATA.rows.map(function (r) { return '<option value="' + esc(r.slug) + '"' + (r.slug === desk.slug ? ' selected' : '') + '>' + r.rank + ' · ' + esc(r.name) + '</option>'; }).join('') + '</select>' +
+      '<button id="desk-reset" title="Back to the row\'s own numbers">Reset</button></div>' +
+      '<p class="faint hint">the row\'s own numbers: x' + deskRow(desk.slug).economics.model_multiple.toFixed(3) + ' · ' + deskRow(desk.slug).economics.hold_days + ' days · $2 a week · 10 min an action</p>' +
+      '<div class="sliders">' + DESK.sliders.map(function (s) {
+        return '<div class="slider"><label for="s-' + s.key + '">' + esc(s.label) + '<span class="val" id="v-' + s.key + '">' + esc(deskValueText(s.key)) + '</span></label>' +
+          '<input id="s-' + s.key + '" type="range" data-key="' + s.key + '" min="' + s.min + '" max="' + s.max + '" step="' + s.step + '" value="' + desk[s.key] + '"></div>';
+      }).join('') + '</div>' +
+      '<dl class="kv" id="desk-summary"></dl></div>' +
+      '<div class="card"><h2>Day by day <span class="faint">' + m.hold_days + ' days</span></h2>' +
+      '<div id="desk-days" class="tablewrap deskdays"></div>' +
+      '<h2 style="margin-top:14px">Export</h2><div class="export"><button class="dl" id="desk-dl">Download CSV</button><span class="faint">the table above, one line a day</span></div>' +
+      '<textarea class="csv" id="desk-csv" readonly aria-label="The day table as CSV"></textarea></div></div>';
+    renderDesk(m);
+    document.getElementById('desk-row').addEventListener('change', function (e) { seedDesk(e.target.value); drawDesk(); });
+    document.getElementById('desk-reset').addEventListener('click', function () { seedDesk(desk.slug); drawDesk(); });
+    app.querySelectorAll('.desk input[type=range]').forEach(function (inp) {
+      inp.addEventListener('input', function () {
+        var key = inp.getAttribute('data-key');
+        desk[key] = Number(inp.value);
+        desk.dirty = true;
+        document.getElementById('v-' + key).textContent = deskValueText(key);
+        renderDesk(deskCompute());
+      });
+    });
+    document.getElementById('desk-dl').addEventListener('click', function () {
+      var blob = new Blob([document.getElementById('desk-csv').value], { type: 'text/csv' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'farm-desk-' + desk.slug + '.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    });
+  }
+
   // ---- ledger -----------------------------------------------------------------------------
   function drawLedger() {
     var L = DATA.ledger;
@@ -471,6 +610,7 @@
     else if (state.tab === 'brackets') drawBrackets();
     else if (state.tab === 'ablation') drawAblation();
     else if (state.tab === 'farm') drawFarm();
+    else if (state.tab === 'desk') drawDesk();
     else if (state.tab === 'ledger') drawLedger();
     else if (state.tab === 'ghosts') drawGhosts();
     else drawLive();

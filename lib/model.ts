@@ -290,6 +290,50 @@ export interface FarmEconomics {
   verdict: 'pays' | 'maybe' | 'thin';
 }
 
+/** One slider on the Farm Desk: what it moves, its range and its starting value. */
+export interface DeskSlider {
+  key: 'deposit' | 'multiple' | 'hold' | 'gas_week' | 'minutes';
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  unit: string;
+}
+
+/** One day of a gentle position: what happens, what it has cost by then, and the airdrop if claimed. */
+export interface DeskDay {
+  day: number;
+  action: string;
+  gas_usd: number;
+  gas_cum_usd: number;
+  hours_cum: number;
+  airdrop_usd: number;
+  net_usd: number;
+}
+
+/** The Farm Desk: the sliders, the day-by-day table they make, and that table's export. */
+export interface DeskModel {
+  slug: string;
+  name: string;
+  sliders: DeskSlider[];
+  hold_days: number;
+  days: DeskDay[];
+  gas_usd: number;
+  active_hours: number;
+  token_value_usd: number;
+  net_usd: number;
+  net_per_hour_usd: number;
+  break_even_multiple: number;
+  /** The first day the airdrop covers the gas spent so far, or null if it never does. */
+  break_even_day: number | null;
+  /** The deposit plus the gas: what the position ties up. */
+  exposure_usd: number;
+  /** The gas alone: what is lost if the airdrop is zero, since the receipt returns the deposit. */
+  max_loss_usd: number;
+  csv: string;
+}
+
 /** One line of the 758-protocol ledger: protocols in one bucket, and what the bucket means. */
 export interface LedgerLine {
   label: string;
@@ -356,6 +400,7 @@ export interface RadarData {
   live: LiveRow[];
   ledger: Ledger;
   farm: FarmStrategy;
+  desk: DeskModel;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -768,6 +813,97 @@ export function economicsFor(p: SnapshotProtocol, age: number | null, multiple: 
     band_net_low_usd: at(low) - gas,
     band_net_high_usd: at(high) - gas,
     verdict: low >= breakEven ? 'pays' : high >= breakEven ? 'maybe' : 'thin',
+  };
+}
+
+/**
+ * The day-by-day schedule of one gentle position: the deposit on day 0, a weekly action every seventh
+ * day, and the last weekly action together with the claim, the redeem and the unwind. The airdrop is
+ * taken to accrue evenly over the hold, so each day also shows the net if it were claimed that day.
+ */
+export function deskDays(deposit: number, multiple: number, holdDays: number, gasWeek: number, minutes: number): DeskDay[] {
+  const token = Math.max(1, Math.round(deposit * multiple));
+  const days: DeskDay[] = [];
+  let gasCum = 0;
+  let minutesCum = 0;
+  for (let day = 0; day <= holdDays; day++) {
+    let action = 'hold: the position sits, nothing to sign';
+    let gas = 0;
+    let mins = 0;
+    if (day === 0) {
+      action = 'size the position, deposit, keep the receipt';
+      gas = 9;
+      mins = 75;
+    } else if (day === holdDays) {
+      action = 'last weekly action, then claim from the source, redeem the receipt, unwind';
+      gas = gasWeek + 3;
+      mins = minutes;
+    } else if (day % 7 === 0) {
+      action = 'weekly action: route the receipt, check it counts';
+      gas = gasWeek;
+      mins = minutes;
+    }
+    gasCum += gas;
+    minutesCum += mins;
+    const airdrop = Math.round(token * (day / holdDays));
+    days.push({
+      day,
+      action,
+      gas_usd: gas,
+      gas_cum_usd: gasCum,
+      hours_cum: Math.round((minutesCum / 60) * 100) / 100,
+      airdrop_usd: airdrop,
+      net_usd: airdrop - gasCum,
+    });
+  }
+  return days;
+}
+
+/** The day table as CSV: the header, then one quoted-action line per day. */
+export function deskCsv(days: DeskDay[]): string {
+  const head = 'day,action,gas_usd,gas_cum_usd,hours_cum,airdrop_usd,net_usd';
+  const lines = days.map((d) => [d.day, `"${d.action.replaceAll('"', '""')}"`, d.gas_usd, d.gas_cum_usd, d.hours_cum, d.airdrop_usd, d.net_usd].join(','));
+  return [head, ...lines].join('\n') + '\n';
+}
+
+/**
+ * The Farm Desk at one row's numbers: the sliders (deposit, airdrop multiple, hold in days, gas a
+ * week, minutes an action), the day-by-day table they make, its summary and its CSV export. The hold
+ * is capped at the strategy's 45 days; at the row's own values the desk reproduces its economics
+ * exactly, since the weekly actions are the ones the hold's ceil(hold/7) weeks spend.
+ */
+export function deskFor(row: BoardRow): DeskModel {
+  const e = row.farm_economics;
+  const sliders: DeskSlider[] = [
+    { key: 'deposit', label: 'Deposit', min: 10, max: 1000, step: 10, value: e.deposit_usd, unit: '$' },
+    { key: 'multiple', label: 'Airdrop multiple', min: 0.05, max: 2, step: 0.05, value: e.model_multiple, unit: 'x' },
+    { key: 'hold', label: 'Hold', min: 7, max: 45, step: 1, value: e.hold_days, unit: 'days' },
+    { key: 'gas_week', label: 'Gas a week', min: 0, max: 10, step: 1, value: 2, unit: '$' },
+    { key: 'minutes', label: 'Minutes an action', min: 5, max: 30, step: 5, value: 10, unit: 'min' },
+  ];
+  const deposit = sliders[0]!.value;
+  const hold = Math.min(sliders[2]!.value, 45);
+  const days = deskDays(deposit, sliders[1]!.value, hold, sliders[3]!.value, sliders[4]!.value);
+  const last = days[days.length - 1]!;
+  const gas = last.gas_cum_usd;
+  const hours = last.hours_cum;
+  const net = last.airdrop_usd - gas;
+  return {
+    slug: row.slug,
+    name: row.name,
+    sliders,
+    hold_days: hold,
+    days,
+    gas_usd: gas,
+    active_hours: hours,
+    token_value_usd: last.airdrop_usd,
+    net_usd: net,
+    net_per_hour_usd: hours > 0 ? Math.round(net / hours) : 0,
+    break_even_multiple: round6(gas / deposit),
+    break_even_day: days.find((d) => d.net_usd >= 0)?.day ?? null,
+    exposure_usd: deposit + gas,
+    max_loss_usd: gas,
+    csv: deskCsv(days),
   };
 }
 
@@ -1266,6 +1402,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live,
     ledger: ledgerOf(snapshot, board, live),
     farm: farmStrategy(board, routeSteps, board[0]!.farm_economics),
+    desk: deskFor(board[0]!),
   };
   return { board, radar };
 }
