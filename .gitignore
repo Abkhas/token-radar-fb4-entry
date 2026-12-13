@@ -1,0 +1,7 @@
+# The program's output: written by main.ts, rebuilt by the grader.
+out/
+# Scratch analysis and screenshot scripts.
+.work/
+# The challenge kit and its archive are read, never handed in.
+token-radar-01-kit/
+kit.tar.gz
