@@ -38,6 +38,8 @@
     });
   }
   function pct(n) { return (n * 100).toFixed(1) + '%'; }
+  function signedUsd(n) { return (n < 0 ? '\u2212$' : '+$') + Math.abs(Math.round(n)).toLocaleString('en-US'); }
+  function verdictChip(v) { return '<span class="verdict ' + v + '">' + v + '</span>'; }
 
   // ---- cover ------------------------------------------------------------------------------
   var cal = DATA.calibration;
@@ -88,8 +90,9 @@
       '<dt>Deposit</dt><dd>$' + e.deposit_usd + ' in ' + esc(best.name) + ', receiver kept in one wallet</dd>' +
       '<dt>Gas</dt><dd>about $' + e.gas_usd + ' over the route: one-time steps plus a weekly action</dd>' +
       '<dt>Hold</dt><dd>' + e.hold_days + ' days (' + e.weeks + ' weekly actions), capped at ' + f.max_hold_days + '</dd>' +
-      '<dt>Receipt</dt><dd>your $' + e.deposit_usd + ' of TVL is worth $' + e.token_value_usd + ' at the board\'s ' + fmtMult(e.model_multiple) + '</dd>' +
+      '<dt>Receipt</dt><dd>your $' + e.deposit_usd + ' back when you redeem it; the token, at the board\'s ' + fmtMult(e.model_multiple) + ', is worth $' + e.token_value_usd + ' more</dd>' +
       '<dt>Airdrop</dt><dd>the return: it has to beat the $' + e.gas_usd + ' of gas to come out even</dd>' +
+      '<dt>Verdict</dt><dd>' + verdictChip(e.verdict) + ' net <b>' + signedUsd(e.net_usd) + '</b> at this multiple, ' + signedUsd(e.net_per_hour_usd) + ' an hour of work; break-even ' + fmtMult(e.break_even_multiple) + '</dd>' +
       '<dt>Filter</dt><dd>' + esc(f.filter.category || 'any') + ', TVL ≥ ' + fmtUsd(f.filter.min_tvl_usd) + ' (' + f.matches + ' rows)</dd>' +
       '</dl>' +
       '<p class="target">' + esc(f.target) + '</p>' +
@@ -147,7 +150,8 @@
     { key: 'growth', label: 'Growth x', num: true },
     { key: 'age', label: 'Age x', num: true },
     { key: 'implied_value_usd', label: 'Implied value', num: true },
-    { key: 'low_usd', label: 'Band (p25..p75)', num: true }
+    { key: 'low_usd', label: 'Band (p25..p75)', num: true },
+    { key: 'net', label: 'Farm net / h', num: true }
   ];
   var SIZES = [12, 14, 25, 50, 100];
 
@@ -161,6 +165,7 @@
     if (k === 'peer') return r.peer.multiplier;
     if (k === 'growth') return r.proof.growth_multiplier;
     if (k === 'age') return r.proof.age_multiplier;
+    if (k === 'net') return r.economics.net_per_hour_usd;
     return r[k];
   }
 
@@ -214,13 +219,15 @@
         '<td class="num">' + fmtTerm(r.proof.age_multiplier) + '</td>' +
         '<td class="num"><b>' + fmtUsd(r.implied_value_usd) + '</b></td>' +
         '<td class="num low">' + fmtUsd(r.low_usd) + ' .. ' + fmtUsd(r.high_usd) + '</td>' +
+        '<td class="num farmcell">' + verdictChip(r.economics.verdict) + ' <b class="' + (r.economics.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(r.economics.net_usd) + '</b><span class="sub">' + signedUsd(r.economics.net_per_hour_usd) + '/h · break-even ' + fmtMult(r.economics.break_even_multiple) + '</span></td>' +
         '</tr>';
     }).join('') + '</tbody></table></div>';
     html += '<div class="pager">' +
       '<button id="prev" ' + (state.page === 0 ? 'disabled' : '') + '>Previous</button>' +
       '<span>rows ' + (rows.length === 0 ? 0 : from + 1) + '..' + Math.min(rows.length, from + state.size) + ' of ' + rows.length + '</span>' +
       '<button id="next" ' + (state.page >= pages - 1 ? 'disabled' : '') + '>Next</button>' +
-      '</div>';
+      '</div>' +
+      '<p class="note">Farm net: the airdrop at the row\'s own multiple minus its gas (the receipt returns the deposit), then the same per hour of your time; break-even is the multiple that repays the gas. Sort by it with the column header.</p>';
     app.innerHTML = html;
     var q = document.getElementById('q');
     q.addEventListener('input', function () { state.q = q.value; state.page = 0; drawBoard(); document.getElementById('q').focus(); });
@@ -270,11 +277,11 @@
       esc(r.fork.group) + ', ' + r.fork.n + ' peers<br>p25 ' + fmtMult(r.fork.multiple_low) + ' → ' + fmtUsd(r.fork.value_low_usd) + '<br>mid ' + fmtMult(r.fork.multiple_mid) + ' → <b>' + fmtUsd(r.fork.value_mid_usd) + '</b><br>p75 ' + fmtMult(r.fork.multiple_high) + ' → ' + fmtUsd(r.fork.value_high_usd) +
       '</div></div>' +
       '<div class="box"><h4>Economics of one position</h4><div class="proof">' +
-      'deposit $' + r.economics.deposit_usd + ', gas about $' + r.economics.gas_usd + '<br>' +
+      'verdict ' + verdictChip(r.economics.verdict) + ' net <b class="' + (r.economics.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(r.economics.net_usd) + '</b> · ' + signedUsd(r.economics.net_per_hour_usd) + '/h over ' + r.economics.active_hours + ' h of work<br>' +
+      'deposit $' + r.economics.deposit_usd + ', gas about $' + r.economics.gas_usd + ', break-even ' + fmtMult(r.economics.break_even_multiple) + '<br>' +
       'hold ' + r.economics.hold_days + ' days (' + r.economics.weeks + ' weekly actions)<br>' +
-      'the deposit at this multiple: <b>$' + r.economics.token_value_usd + '</b> (' + fmtMult(r.economics.model_multiple) + ')<br>' +
-      'peer band p25..p75: $' + r.economics.peer_low_usd + ' .. $' + r.economics.peer_high_usd + ' (mid $' + r.economics.peer_mid_usd + ')<br>' +
-      'the airdrop is the return: it has to beat $' + r.economics.gas_usd + ' to come out even' +
+      'the airdrop at this multiple: <b>$' + r.economics.token_value_usd + '</b> (' + fmtMult(r.economics.model_multiple) + '), the receipt returns the deposit<br>' +
+      'peer band p25..p75: $' + r.economics.peer_low_usd + ' .. $' + r.economics.peer_high_usd + ' (mid $' + r.economics.peer_mid_usd + '), net ' + signedUsd(r.economics.band_net_low_usd) + ' .. ' + signedUsd(r.economics.band_net_high_usd) +
       '</div></div>' +
       '<div class="box wide"><h4>Farm plan (gentle receipt route, 10 steps)</h4><ol>' + r.farm.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol></div>' +
       '</div>';
@@ -384,29 +391,33 @@
   }
 
   // ---- farm -------------------------------------------------------------------------------
+  function verdictTable(rows) {
+    return '<table><thead><tr><th>#</th><th>Protocol</th><th class="num">TVL</th><th class="num">Deposit</th><th class="num">Gas</th><th class="num">Hold</th><th class="num">Multiple</th><th class="num">Airdrop</th><th class="num">Net</th><th class="num">Net / h</th><th class="num">Break-even</th><th>Verdict</th></tr></thead><tbody>' +
+      rows.map(function (r) {
+        var e = r.economics;
+        return '<tr><td class="rank">' + r.rank + '</td><td>' + esc(r.name) + '</td><td class="num">' + fmtUsd(r.tvl_usd) + '</td><td class="num">$' + e.deposit_usd + '</td><td class="num">$' + e.gas_usd + '</td><td class="num">' + e.hold_days + 'd</td><td class="num">' + fmtMult(e.model_multiple) + '</td><td class="num">$' + e.token_value_usd + '</td><td class="num ' + (e.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(e.net_usd) + '</td><td class="num ' + (e.net_per_hour_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(e.net_per_hour_usd) + '</td><td class="num">' + fmtMult(e.break_even_multiple) + '</td><td>' + verdictChip(e.verdict) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+
   function drawFarm() {
     var f = DATA.farm;
-    var e = f.economics;
-    var top = DATA.rows.filter(function (r) { return r.category === f.filter.category && r.tvl_usd >= f.filter.min_tvl_usd; }).slice(0, 8);
+    var picks = DATA.rows.filter(function (r) { return r.category === f.filter.category && r.tvl_usd >= f.filter.min_tvl_usd; });
+    picks.sort(function (a, b) { return b.economics.net_per_hour_usd - a.economics.net_per_hour_usd; });
+    var bestTen = DATA.rows.slice().sort(function (a, b) { return b.economics.net_per_hour_usd - a.economics.net_per_hour_usd; }).slice(0, 10);
+    var paying = picks.filter(function (r) { return r.economics.verdict !== 'thin'; }).length;
+    var count = { pays: 0, maybe: 0, thin: 0 };
+    var positive = 0;
+    DATA.rows.forEach(function (r) { count[r.economics.verdict]++; if (r.economics.net_usd > 0) positive++; });
     app.innerHTML = '<div class="farm">' +
-      '<div class="card"><h2>' + esc(f.name) + '</h2><p class="lead">A saved strategy: the profile, the route and the filter it keeps. ' + f.matches + ' board rows match it. The ten steps below are the route for the top row, ' + esc(best.name) + '.</p>' +
+      '<div class="card"><h2>' + esc(f.name) + '</h2><p class="lead">A saved strategy: the profile, the route and the filter it keeps. ' + f.matches + ' board rows match it, ' + paying + ' of them with a verdict above thin. The ten steps below are the route for the top row, ' + esc(best.name) + '.</p>' +
       '<dl class="kv"><dt>Profile</dt><dd>' + esc(f.profile) + '</dd><dt>Route</dt><dd>' + esc(f.route) + '</dd><dt>Capital</dt><dd>$' + f.capital_usd + ' (under $1B TVL), $' + f.capital_large_usd + ' above</dd><dt>Max hold</dt><dd>' + f.max_hold_days + ' days</dd><dt>Filter</dt><dd>' + esc(f.filter.category || 'any') + ', TVL ≥ ' + fmtUsd(f.filter.min_tvl_usd) + '</dd></dl>' +
       '<p class="target">' + esc(f.target) + '</p>' +
-      '<h2 style="margin-top:14px">Economics of one position</h2>' +
-      '<dl class="kv">' +
-      '<dt>Deposit</dt><dd>$' + e.deposit_usd + ' of TVL, receiver kept in one wallet</dd>' +
-      '<dt>Gas</dt><dd>about $' + e.gas_usd + ': the one-time steps plus ' + e.weeks + ' weekly actions</dd>' +
-      '<dt>Hold</dt><dd>' + e.hold_days + ' days, under the ' + f.max_hold_days + '-day cap</dd>' +
-      '<dt>At the board\'s multiple</dt><dd>the deposit is worth $' + e.token_value_usd + ' (' + fmtMult(e.model_multiple) + ')</dd>' +
-      '<dt>Peer band</dt><dd>p25..p75 $' + e.peer_low_usd + ' .. $' + e.peer_high_usd + ', mid $' + e.peer_mid_usd + '</dd>' +
-      '<dt>Break-even</dt><dd>the airdrop has to beat the $' + e.gas_usd + ' of gas; it is the return, the receipt is a claim on the deposit</dd>' +
-      '</dl>' +
       '<h2 style="margin-top:14px">The ten steps</h2><ol>' + f.steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '<p class="note">Every board row carries its own version of these steps: open a row on the Board tab to read them.</p></div>' +
-      '<div class="card"><h2>Rows the filter picks</h2><p class="lead">Lending protocols at or above $100M of TVL: the first ' + top.length + ' by implied value.</p>' +
-      '<table><thead><tr><th>#</th><th>Protocol</th><th class="num">TVL</th><th class="num">Implied</th></tr></thead><tbody>' +
-      top.map(function (r) { return '<tr><td class="rank">' + r.rank + '</td><td>' + esc(r.name) + '</td><td class="num">' + fmtUsd(r.tvl_usd) + '</td><td class="num">' + fmtUsd(r.implied_value_usd) + '</td></tr>'; }).join('') +
-      '</tbody></table></div></div>';
+      '<div class="card"><h2>Per-row verdict: net and net per hour</h2><p class="lead">Net is the airdrop at the row\'s own multiple minus its gas (the receipt returns the deposit); per hour divides it by the hours of your own time the ten steps take. Break-even is the multiple at which the airdrop alone repays the gas. Across the p25..p75 band: <b>' + count.pays + '</b> pay, <b>' + count.maybe + '</b> maybe, <b>' + count.thin + '</b> thin; <b>' + positive + '</b> rows have a positive net at their own multiple.</p>' +
+      '<h3>The board\'s 10 best net per hour</h3>' + verdictTable(bestTen) +
+      '<h3 style="margin-top:14px">Rows the saved filter picks</h3>' + verdictTable(picks) +
+      '<p class="note">pays: even the peer band\'s p25 clears break-even. maybe: only its p75 does. thin: neither does, so the airdrop has to be larger than the peer band to pay for the gas.</p></div></div>';
   }
 
   // ---- ledger -----------------------------------------------------------------------------

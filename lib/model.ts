@@ -275,6 +275,19 @@ export interface FarmEconomics {
   peer_low_usd: number;
   peer_mid_usd: number;
   peer_high_usd: number;
+  /** Hours of your own time the ten steps take: the one-time ones plus a weekly action. */
+  active_hours: number;
+  /** The airdrop at the board's multiple minus the gas: the receipt returns the deposit. */
+  net_usd: number;
+  /** net_usd over active_hours, in whole dollars. */
+  net_per_hour_usd: number;
+  /** The multiple at which the airdrop alone repays the gas: gas / deposit. */
+  break_even_multiple: number;
+  /** The net at the peer group's p25 and p75 multiples. */
+  band_net_low_usd: number;
+  band_net_high_usd: number;
+  /** pays: the p25 clears break-even; maybe: only the p75 does; thin: neither does. */
+  verdict: 'pays' | 'maybe' | 'thin';
 }
 
 /** One line of the 758-protocol ledger: protocols in one bucket, and what the bucket means. */
@@ -729,17 +742,32 @@ export function economicsFor(p: SnapshotProtocol, age: number | null, multiple: 
   const deposit = capitalFor(p);
   const hold = holdDaysFor(age);
   const weeks = Math.ceil(hold / 7);
+  const gas = gasFor(weeks);
   const at = (m: number): number => Math.max(1, Math.round(deposit * m));
+  const token = at(multiple);
+  const net = token - gas;
+  // The ten steps' own minutes: 75 one-time plus a 10-minute action a week; the hold is passive.
+  const hours = Math.round(((75 + 10 * weeks) / 60) * 100) / 100;
+  const breakEven = round6(gas / deposit);
+  const low = fork.multiple_low;
+  const high = fork.multiple_high;
   return {
     deposit_usd: deposit,
     hold_days: hold,
     weeks,
-    gas_usd: gasFor(weeks),
+    gas_usd: gas,
     model_multiple: round6(multiple),
-    token_value_usd: at(multiple),
-    peer_low_usd: at(fork.multiple_low),
+    token_value_usd: token,
+    peer_low_usd: at(low),
     peer_mid_usd: at(fork.multiple_mid),
-    peer_high_usd: at(fork.multiple_high),
+    peer_high_usd: at(high),
+    active_hours: hours,
+    net_usd: net,
+    net_per_hour_usd: Math.round(net / hours),
+    break_even_multiple: breakEven,
+    band_net_low_usd: at(low) - gas,
+    band_net_high_usd: at(high) - gas,
+    verdict: low >= breakEven ? 'pays' : high >= breakEven ? 'maybe' : 'thin',
   };
 }
 
