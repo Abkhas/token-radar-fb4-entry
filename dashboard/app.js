@@ -42,9 +42,125 @@
   function signedUsd(n) { return (n < 0 ? '\u2212$' : '+$') + Math.abs(Math.round(n)).toLocaleString('en-US'); }
   function verdictChip(v) { return '<span class="verdict ' + v + '">' + v + '</span>'; }
 
-  // ---- cover ------------------------------------------------------------------------------
+  // ---- the proof ---------------------------------------------------------------------------
+  // Every row is rebuilt here from the published constants (the knots, the weights and the row's
+  // own numbers) and compared field by field to the board: the page proves the board, it does not
+  // trust it. Merged from the FB5 proof: the whole board is checked, rows x fields, every check
+  // counted, the first mismatches named, and each row's day-by-day plan re-summed to its net.
   var cal = DATA.calibration;
   var M = DATA.model;
+
+  function round6(n) { return Math.round(n * 1e6) / 1e6; }
+  function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, n)); }
+
+  function curveAt(tvl, field) {
+    var knots = cal.knots, f = field || 'multiple';
+    if (knots.length === 0) return 0.2;
+    var first = knots[0];
+    if (tvl <= first.center) return first[f];
+    for (var i = 0; i < knots.length - 1; i++) {
+      var a = knots[i], b = knots[i + 1];
+      if (tvl <= b.center) {
+        var t = (Math.log(tvl) - Math.log(a.center)) / (Math.log(b.center) - Math.log(a.center));
+        return Math.exp(Math.log(a[f]) + t * (Math.log(b[f]) - Math.log(a[f])));
+      }
+    }
+    var last = knots[knots.length - 1], prev = knots[knots.length - 2] || last;
+    var slope = clamp((Math.log(last[f]) - Math.log(prev[f])) / Math.max(1e-9, Math.log(last.center) - Math.log(prev.center)), -1, 0);
+    return Math.exp(Math.log(last[f]) + slope * (Math.log(tvl) - Math.log(last.center)));
+  }
+
+  function knotAt(tvl) {
+    for (var i = 0; i < cal.knots.length; i++) if (tvl < cal.knots[i].hi) return cal.knots[i];
+    return cal.knots[cal.knots.length - 1];
+  }
+
+  function peerOf(r) {
+    var n = r.peer.n, above = r.peer.above;
+    var share = n === 0 ? 0.5 : above / n;
+    var logOdds = Math.log((above + 1) / (n - above + 1));
+    return {
+      share_above: Math.round(share * 1000) / 1000,
+      log_odds: Math.round(logOdds * 1000) / 1000,
+      multiplier: round6(Math.exp(logOdds * M.peer_weight * (n / (n + M.peer_shrink))))
+    };
+  }
+
+  function econOf(deposit, multiple, hold) {
+    var weeks = Math.ceil(hold / 7);
+    var gas = 3 + 4 + 2 + 2 * weeks + 3;
+    var hours = Math.round(((75 + 10 * weeks) / 60) * 100) / 100;
+    var token = Math.max(1, Math.round(deposit * multiple));
+    var net = token - gas;
+    return { weeks: weeks, gas: gas, hours: hours, token: token, net: net, per_hour: Math.round(net / hours), break_even: round6(gas / deposit) };
+  }
+
+  // One row, rebuilt: each field is [what the board says, what the page computes].
+  function rowProof(r) {
+    var e = r.economics;
+    var multiple = round6(curveAt(r.tvl_usd));
+    var growth = round6(Math.exp(clamp(r.change_7d === null ? 0 : r.change_7d, -M.growth_clamp, M.growth_clamp) / 100 * M.growth_weight));
+    var ageZ = (Math.log((r.age_days === null ? 365 : r.age_days) + 1) - cal.age_log_mean) / cal.age_log_sd;
+    var ageMult = round6(Math.exp(ageZ * M.age_weight));
+    var peer = peerOf(r);
+    var knot = knotAt(r.tvl_usd);
+    var econ = econOf(e.deposit_usd, multiple, e.hold_days);
+    var days = deskDays(e.deposit_usd, multiple, e.hold_days, 2, 10);
+    var last = days[days.length - 1];
+    return {
+      curve_multiple: [r.multiple, multiple],
+      growth: [r.proof.growth_multiplier, growth],
+      age: [r.proof.age_multiplier, ageMult],
+      peer_odds: [r.peer.log_odds, peer.log_odds],
+      peer_share: [r.peer.share_above, peer.share_above],
+      peer_multiple: [r.peer.multiplier, peer.multiplier],
+      implied: [r.implied_value_usd, Math.max(1, Math.round(r.tvl_usd * multiple * peer.multiplier * growth * ageMult))],
+      band_low: [r.low_usd, Math.max(1, Math.round(r.tvl_usd * round6(curveAt(r.tvl_usd, 'p25')) * peer.multiplier * growth * ageMult))],
+      band_high: [r.high_usd, Math.max(1, Math.round(r.tvl_usd * round6(curveAt(r.tvl_usd, 'p75')) * peer.multiplier * growth * ageMult))],
+      bracket_lo: [r.bracket.lo, knot.lo],
+      bracket_n: [r.bracket.n, knot.n],
+      weeks: [e.weeks, econ.weeks],
+      gas: [e.gas_usd, econ.gas],
+      hours: [e.active_hours, econ.hours],
+      airdrop: [e.token_value_usd, econ.token],
+      net: [e.net_usd, econ.net],
+      net_per_hour: [e.net_per_hour_usd, econ.per_hour],
+      break_even: [e.break_even_multiple, econ.break_even],
+      band_net_low: [e.band_net_low_usd, e.peer_low_usd - e.gas_usd],
+      band_net_high: [e.band_net_high_usd, e.peer_high_usd - e.gas_usd],
+      desk_days: [e.hold_days + 1, days.length],
+      desk_gas: [e.gas_usd, last.gas_cum_usd],
+      desk_hours: [e.active_hours, last.hours_cum],
+      desk_airdrop: [e.token_value_usd, last.airdrop_usd],
+      desk_net: [e.net_usd, last.net_usd]
+    };
+  }
+
+  function verifyBoard() {
+    var bad = [], checks = 0, mismatched = 0, fields = [], fieldBad = {};
+    DATA.rows.forEach(function (r) {
+      var p = rowProof(r);
+      if (fields.length === 0) fields = Object.keys(p);
+      fields.forEach(function (f) {
+        checks++;
+        if (p[f][0] !== p[f][1]) {
+          mismatched++;
+          fieldBad[f] = (fieldBad[f] || 0) + 1;
+          if (bad.length < 8) bad.push({ slug: r.slug, field: f, board: p[f][0], recomputed: p[f][1] });
+        }
+      });
+    });
+    return { rows: DATA.rows.length, fields: fields, checks: checks, mismatched: mismatched, first: bad, fieldBad: fieldBad };
+  }
+  var PROOF = verifyBoard();
+
+  function rowChecks(r) {
+    var p = rowProof(r), ok = 0, bad = [];
+    Object.keys(p).forEach(function (f) { if (p[f][0] === p[f][1]) ok++; else bad.push(f); });
+    return { ok: ok, total: Object.keys(p).length, bad: bad };
+  }
+
+  // ---- cover ------------------------------------------------------------------------------
   var best = DATA.rows[0];
   var stats = [
     { k: 'Board', v: DATA.board_size + ' rows', s: DATA.early_size + ' early + watchlist' },
@@ -70,10 +186,9 @@
     var e = f.economics;
     var finalA = DATA.ablation.filter(function (a) { return a.name.indexOf('(final)') >= 0; })[0];
     var flatA = DATA.ablation.filter(function (a) { return a.name.indexOf('Flat') === 0; })[0];
-    var check = DATA.rows.filter(function (r) {
-      var p = r.proof;
-      return Math.round(p.tvl_usd * p.multiple * p.peer_multiplier * p.growth_multiplier * p.age_multiplier) === r.implied_value_usd;
-    }).length;
+    var firstBad = PROOF.first.map(function (b) {
+      return esc(b.slug) + ' ' + esc(b.field) + ': board ' + b.board + ', page ' + b.recomputed;
+    }).join('; ');
     document.getElementById('panels').innerHTML =
       '<div class="card panel"><h2>MODEL <span class="faint">' + esc(M.version) + '</span></h2>' +
       '<p class="formula">implied = TVL × curve(TVL) × peer × growth × age</p>' +
@@ -99,12 +214,16 @@
       '<p class="target">' + esc(f.target) + '</p>' +
       '<p class="note">The receipt is a claim on the deposit, not a token: the airdrop is the return. Open the Farm plan tab for the ten steps.</p></div>' +
       '<div class="card panel"><h2>PROOF <span class="faint">the evidence, then the method</span></h2>' +
-      '<p class="formula">' + finalA.median_log_error.toFixed(3) + ' median log10 error · ' + pct(finalA.within_2x) + ' within 2x · rank ' + finalA.rank_correlation.toFixed(3) + ' over ' + cal.live_n + ' held-out tokens</p>' +
+      '<p class="formula">' + (PROOF.mismatched === 0
+        ? PROOF.checks + ' checks over ' + PROOF.rows + ' rows, 0 mismatched: the whole board recomputes'
+        : PROOF.mismatched + ' of ' + PROOF.checks + ' checks mismatch') + '</p>' +
       '<dl class="kv">' +
+      '<dt>Board</dt><dd>' + PROOF.rows + ' rows × ' + PROOF.fields.length + ' fields, rebuilt in the page from the published knots, weights and the row\'s own numbers, then compared to the board</dd>' +
+      '<dt>First mismatch</dt><dd>' + (PROOF.first.length === 0 ? 'none: no row disagrees, so the board is the model\'s own output, not a list' : firstBad) + '</dd>' +
+      '<dt>Farm desk</dt><dd>each row\'s day-by-day plan re-sums to its net: ' + (PROOF.rows - (PROOF.fieldBad.desk_net || 0)) + ' of ' + PROOF.rows + ' rows</dd>' +
       '<dt>Held-out error</dt><dd>' + finalA.median_log_error.toFixed(3) + ' median, ' + finalA.p90_log_error.toFixed(3) + ' p90; the flat median gives ' + flatA.median_log_error.toFixed(3) + '</dd>' +
       '<dt>Within 2x</dt><dd>' + pct(finalA.within_2x) + ' of the ' + cal.live_n + ' tokens, Spearman rank ' + finalA.rank_correlation.toFixed(3) + '</dd>' +
       '<dt>Calibration</dt><dd>' + fmtMult(cal.global_median) + ' median multiple over ' + cal.live_n + ' live tokens, ' + cal.knots.length + ' brackets</dd>' +
-      '<dt>Multiplies back</dt><dd>' + check + ' of ' + DATA.rows.length + ' rows: TVL × curve × peer × growth × age = implied value</dd>' +
       '</dl>' +
       '<p class="note">Every number is a held-out one: fit on ' + (cal.live_n - 1) + ' live tokens, predict the one left out, for all ' + cal.live_n + '. Each row carries its own factors too: open one on the board to read its proof, its peer odds and its fork band.</p></div>' +
       '<div class="card panel"><h2>LEDGER <span class="faint">' + DATA.ledger.total + ' protocols, one bucket each</span></h2>' +
@@ -260,15 +379,19 @@
     if (!r) return;
     var p = r.proof;
     var again = Math.round(p.tvl_usd * p.multiple * p.peer_multiplier * p.growth_multiplier * p.age_multiplier);
+    var rc = rowChecks(r);
     dialog.innerHTML =
       '<button class="close" id="close-detail">Close</button>' +
       '<h3 id="detail-title">' + esc(r.name) + '</h3>' +
       '<div class="sub">#' + r.rank + ' · ' + esc(r.category || 'Other') + ' · ' + esc(r.chains.join(', ') || 'no chain listed') + ' · tracked ' + fmtAge(r.age_days) + '</div>' +
       '<div class="grid">' +
       '<div class="box"><h4>Proof: the evidence, then the arithmetic</h4><div class="proof">' +
-      'the board says <b>' + fmtWhole(r.implied_value_usd) + '</b>; the page recomputes ' + fmtWhole(again) + ' ' +
+      'this row: <b>' + rc.ok + ' of ' + rc.total + ' fields</b> match the board ' +
+      (rc.bad.length === 0 ? '<span class="ok">no drift</span>' : '<span class="bad">drift: ' + esc(rc.bad.join(', ')) + '</span>') +
+      '<br>the board says <b>' + fmtWhole(r.implied_value_usd) + '</b>; the page recomputes ' + fmtWhole(again) + ' ' +
       (again === r.implied_value_usd ? '<span class="ok">matches the board</span>' : '<span class="bad">DRIFT</span>') +
       '<br><span class="faint">' + fmtWhole(p.tvl_usd) + ' TVL × ' + p.multiple.toFixed(4) + ' curve × ' + p.peer_multiplier.toFixed(4) + ' peer × ' + p.growth_multiplier.toFixed(4) + ' growth × ' + p.age_multiplier.toFixed(4) + ' age</span>' +
+      '<br><span class="faint">the desk at this row\'s numbers: day ' + r.economics.hold_days + ' totals ' + signedUsd(r.economics.net_usd) + ', the summary\'s net</span>' +
       '</div></div>' +
       '<div class="box"><h4>Peer odds</h4><div class="proof">' +
       esc(r.peer.group) + ', ' + r.peer.n + ' live peers<br>' + r.peer.above + ' trade above the curve (' + pct(r.peer.share_above) + ')<br>log odds ' + r.peer.log_odds.toFixed(3) + ' × weight ' + M.peer_weight + ' × shrink ' + (r.peer.n / (r.peer.n + M.peer_shrink)).toFixed(3) + '<br>= <b>' + r.peer.multiplier.toFixed(4) + '</b> peer multiplier' +
@@ -509,7 +632,7 @@
       '<dt>Break-even</dt><dd>x' + m.break_even_multiple.toFixed(3) + ', ' + (m.break_even_day === null ? 'not inside the hold' : 'day ' + m.break_even_day) + '</dd>' +
       '<dt>Exposure</dt><dd>$' + m.exposure_usd + ' tied up (deposit $' + desk.deposit + ' + gas $' + m.gas_usd + ')</dd>' +
       '<dt>Max loss</dt><dd>$' + m.max_loss_usd + ': the gas alone, the receipt returns the deposit</dd>';
-    document.getElementById('desk-days').innerHTML = '<p class="daymeta">' + m.hold_days + ' days · ' + Math.ceil(m.hold_days / 7) + ' weekly actions · net is the airdrop to date minus the gas to date</p>' +
+    document.getElementById('desk-days').innerHTML = '<p class="daymeta">' + m.hold_days + ' days · ' + Math.ceil(m.hold_days / 7) + ' weekly actions · net is the airdrop to date minus the gas to date · day ' + m.hold_days + ' totals the summary: ' + signedUsd(m.net_usd) + '</p>' +
       '<table><thead><tr><th class="num">Day</th><th>What happens</th><th class="num">Gas</th><th class="num">Gas to date</th><th class="num">Hours to date</th><th class="num">Airdrop</th><th class="num">Net</th></tr></thead><tbody>' +
       m.days.map(function (d) {
         var be = m.break_even_day === d.day ? ' be' : '';

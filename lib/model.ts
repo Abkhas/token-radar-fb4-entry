@@ -1463,6 +1463,11 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} has implied value ${r.implied_value_usd}`;
     const again = Math.round(r.proof.tvl_usd * r.proof.multiple * r.proof.peer_multiplier * r.proof.growth_multiplier * r.proof.age_multiplier);
     if (again !== r.implied_value_usd) return `${r.slug}'s proof recomputes to ${again}, not ${r.implied_value_usd}`;
+    const e = r.farm_economics;
+    const desk = deskFor(r);
+    if (e.weeks !== Math.ceil(e.hold_days / 7)) return `${r.slug} holds ${e.hold_days} days as ${e.weeks} weeks`;
+    if (desk.gas_usd !== e.gas_usd || desk.active_hours !== e.active_hours || desk.token_value_usd !== e.token_value_usd) return `${r.slug}'s desk spends ${desk.gas_usd} gas and ${desk.active_hours} h for a $${desk.token_value_usd} airdrop, not ${e.gas_usd}, ${e.active_hours} h and $${e.token_value_usd}`;
+    if (desk.net_usd !== e.net_usd || desk.net_per_hour_usd !== e.net_per_hour_usd || desk.break_even_multiple !== e.break_even_multiple) return `${r.slug}'s desk nets ${desk.net_usd} (${desk.net_per_hour_usd}/h, break-even ${desk.break_even_multiple}), not ${e.net_usd} (${e.net_per_hour_usd}/h, ${e.break_even_multiple})`;
   }
   return null;
 }
