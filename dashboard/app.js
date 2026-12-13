@@ -1,8 +1,8 @@
 // Token Radar's dashboard. It reads window.RADAR (written beside dashboard/ by main.ts) and renders
 // the cover with its model and farm panels, the ranked board with its filter, page size and detail
 // drawer, the bracket table and curve, the coefficients and the weight ladders, the ablation with its
-// honest numbers, the ten-step farm route, the ghost list and the live-token set. No network: every
-// byte it shows is in data.js.
+// honest numbers, the ten-step farm route with its economics, the 758-protocol ledger, the ghost list
+// and the live-token set. No network: every byte it shows is in data.js.
 (function () {
   'use strict';
 
@@ -64,6 +64,13 @@
 
   function drawPanels() {
     var f = DATA.farm;
+    var e = f.economics;
+    var finalA = DATA.ablation.filter(function (a) { return a.name.indexOf('(final)') >= 0; })[0];
+    var flatA = DATA.ablation.filter(function (a) { return a.name.indexOf('Flat') === 0; })[0];
+    var check = DATA.rows.filter(function (r) {
+      var p = r.proof;
+      return Math.round(p.tvl_usd * p.multiple * p.peer_multiplier * p.growth_multiplier * p.age_multiplier) === r.implied_value_usd;
+    }).length;
     document.getElementById('panels').innerHTML =
       '<div class="card panel"><h2>MODEL <span class="faint">' + esc(M.version) + '</span></h2>' +
       '<p class="formula">implied = TVL × curve(TVL) × peer × growth × age</p>' +
@@ -75,17 +82,33 @@
       '<dt>Bracket floor</dt><dd>' + M.min_samples + ' live samples per merged bracket</dd>' +
       '</dl>' +
       '<p class="note">The board ranks pre-token records only. A wrapped, bridged, staked or exchange record is read as a ghost of a token that already trades, so it never sits at the top of the board.</p></div>' +
-      '<div class="card panel"><h2>FARM <span class="faint">' + esc(f.profile) + ' profile</span></h2>' +
+      '<div class="card panel"><h2>FARM <span class="faint">economics, ' + esc(f.profile) + ' profile</span></h2>' +
       '<p class="formula">' + esc(f.route) + '</p>' +
       '<dl class="kv">' +
-      '<dt>Strategy</dt><dd>' + esc(f.name) + '</dd>' +
-      '<dt>Capital</dt><dd>$' + f.capital_usd + ' under $1B TVL · $' + f.capital_large_usd + ' above</dd>' +
-      '<dt>Hold</dt><dd>up to ' + f.max_hold_days + ' days</dd>' +
-      '<dt>Route</dt><dd>' + f.steps.length + ' steps, receipt kept in one wallet</dd>' +
+      '<dt>Deposit</dt><dd>$' + e.deposit_usd + ' in ' + esc(best.name) + ', receiver kept in one wallet</dd>' +
+      '<dt>Gas</dt><dd>about $' + e.gas_usd + ' over the route: one-time steps plus a weekly action</dd>' +
+      '<dt>Hold</dt><dd>' + e.hold_days + ' days (' + e.weeks + ' weekly actions), capped at ' + f.max_hold_days + '</dd>' +
+      '<dt>Receipt</dt><dd>your $' + e.deposit_usd + ' of TVL is worth $' + e.token_value_usd + ' at the board\'s ' + fmtMult(e.model_multiple) + '</dd>' +
+      '<dt>Airdrop</dt><dd>the return: it has to beat the $' + e.gas_usd + ' of gas to come out even</dd>' +
       '<dt>Filter</dt><dd>' + esc(f.filter.category || 'any') + ', TVL ≥ ' + fmtUsd(f.filter.min_tvl_usd) + ' (' + f.matches + ' rows)</dd>' +
       '</dl>' +
       '<p class="target">' + esc(f.target) + '</p>' +
-      '<p class="note">Open the Farm plan tab for the ten steps, and a board row for the plan written for that protocol.</p></div>';
+      '<p class="note">The receipt is a claim on the deposit, not a token: the airdrop is the return. Open the Farm plan tab for the ten steps.</p></div>' +
+      '<div class="card panel"><h2>PROOF <span class="faint">held out, then multiplied back</span></h2>' +
+      '<p class="formula">fit on ' + (cal.live_n - 1) + ', predict the one left out</p>' +
+      '<dl class="kv">' +
+      '<dt>Held-out error</dt><dd>' + finalA.median_log_error.toFixed(3) + ' median log10 over ' + cal.live_n + ' protocols (flat median ' + flatA.median_log_error.toFixed(3) + ')</dd>' +
+      '<dt>Within 2x</dt><dd>' + pct(finalA.within_2x) + ' of them, rank correlation ' + finalA.rank_correlation.toFixed(3) + '</dd>' +
+      '<dt>Calibration</dt><dd>' + fmtMult(cal.global_median) + ' median multiple over ' + cal.live_n + ' live tokens, ' + cal.knots.length + ' brackets</dd>' +
+      '<dt>Multiplies back</dt><dd>' + check + ' of ' + DATA.rows.length + ' rows: TVL × curve × peer × growth × age = implied value</dd>' +
+      '</dl>' +
+      '<p class="note">Every row carries its own factors: open one on the board to read its proof, its peer odds and its fork band.</p></div>' +
+      '<div class="card panel"><h2>LEDGER <span class="faint">' + DATA.ledger.total + ' protocols, one bucket each</span></h2>' +
+      '<p class="formula">the snapshot, reconciled line by line</p>' +
+      '<dl class="kv">' +
+      DATA.ledger.lines.map(function (l) { return '<dt>' + esc(l.label) + '</dt><dd>' + l.n + ' · ' + (100 * l.n / DATA.ledger.total).toFixed(0) + '%</dd>'; }).join('') +
+      '</dl>' +
+      '<p class="note">The lines add up to ' + DATA.ledger.sum + ' of ' + DATA.ledger.total + ': ' + (DATA.ledger.balanced ? 'balanced, nothing counted twice and nothing missing' : 'not balanced') + '. Open the Ledger tab for what each line means.</p></div>';
   }
 
   // ---- tabs -------------------------------------------------------------------------------
@@ -94,6 +117,7 @@
     { id: 'brackets', label: 'Brackets', n: cal.knots.length },
     { id: 'ablation', label: 'Ablation', n: DATA.ablation.length },
     { id: 'farm', label: 'Farm plan', n: DATA.farm.matches },
+    { id: 'ledger', label: 'Ledger', n: DATA.ledger.total },
     { id: 'ghosts', label: 'Ghosts', n: DATA.ghost_size },
     { id: 'live', label: 'Live tokens', n: DATA.live.length }
   ];
@@ -245,6 +269,13 @@
       '<div class="box"><h4>Fork scenario</h4><div class="proof">' +
       esc(r.fork.group) + ', ' + r.fork.n + ' peers<br>p25 ' + fmtMult(r.fork.multiple_low) + ' → ' + fmtUsd(r.fork.value_low_usd) + '<br>mid ' + fmtMult(r.fork.multiple_mid) + ' → <b>' + fmtUsd(r.fork.value_mid_usd) + '</b><br>p75 ' + fmtMult(r.fork.multiple_high) + ' → ' + fmtUsd(r.fork.value_high_usd) +
       '</div></div>' +
+      '<div class="box"><h4>Economics of one position</h4><div class="proof">' +
+      'deposit $' + r.economics.deposit_usd + ', gas about $' + r.economics.gas_usd + '<br>' +
+      'hold ' + r.economics.hold_days + ' days (' + r.economics.weeks + ' weekly actions)<br>' +
+      'the deposit at this multiple: <b>$' + r.economics.token_value_usd + '</b> (' + fmtMult(r.economics.model_multiple) + ')<br>' +
+      'peer band p25..p75: $' + r.economics.peer_low_usd + ' .. $' + r.economics.peer_high_usd + ' (mid $' + r.economics.peer_mid_usd + ')<br>' +
+      'the airdrop is the return: it has to beat $' + r.economics.gas_usd + ' to come out even' +
+      '</div></div>' +
       '<div class="box wide"><h4>Farm plan (gentle receipt route, 10 steps)</h4><ol>' + r.farm.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol></div>' +
       '</div>';
     document.getElementById('close-detail').addEventListener('click', function () { dialog.close(); });
@@ -355,17 +386,40 @@
   // ---- farm -------------------------------------------------------------------------------
   function drawFarm() {
     var f = DATA.farm;
+    var e = f.economics;
     var top = DATA.rows.filter(function (r) { return r.category === f.filter.category && r.tvl_usd >= f.filter.min_tvl_usd; }).slice(0, 8);
     app.innerHTML = '<div class="farm">' +
       '<div class="card"><h2>' + esc(f.name) + '</h2><p class="lead">A saved strategy: the profile, the route and the filter it keeps. ' + f.matches + ' board rows match it. The ten steps below are the route for the top row, ' + esc(best.name) + '.</p>' +
       '<dl class="kv"><dt>Profile</dt><dd>' + esc(f.profile) + '</dd><dt>Route</dt><dd>' + esc(f.route) + '</dd><dt>Capital</dt><dd>$' + f.capital_usd + ' (under $1B TVL), $' + f.capital_large_usd + ' above</dd><dt>Max hold</dt><dd>' + f.max_hold_days + ' days</dd><dt>Filter</dt><dd>' + esc(f.filter.category || 'any') + ', TVL ≥ ' + fmtUsd(f.filter.min_tvl_usd) + '</dd></dl>' +
       '<p class="target">' + esc(f.target) + '</p>' +
+      '<h2 style="margin-top:14px">Economics of one position</h2>' +
+      '<dl class="kv">' +
+      '<dt>Deposit</dt><dd>$' + e.deposit_usd + ' of TVL, receiver kept in one wallet</dd>' +
+      '<dt>Gas</dt><dd>about $' + e.gas_usd + ': the one-time steps plus ' + e.weeks + ' weekly actions</dd>' +
+      '<dt>Hold</dt><dd>' + e.hold_days + ' days, under the ' + f.max_hold_days + '-day cap</dd>' +
+      '<dt>At the board\'s multiple</dt><dd>the deposit is worth $' + e.token_value_usd + ' (' + fmtMult(e.model_multiple) + ')</dd>' +
+      '<dt>Peer band</dt><dd>p25..p75 $' + e.peer_low_usd + ' .. $' + e.peer_high_usd + ', mid $' + e.peer_mid_usd + '</dd>' +
+      '<dt>Break-even</dt><dd>the airdrop has to beat the $' + e.gas_usd + ' of gas; it is the return, the receipt is a claim on the deposit</dd>' +
+      '</dl>' +
       '<h2 style="margin-top:14px">The ten steps</h2><ol>' + f.steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '<p class="note">Every board row carries its own version of these steps: open a row on the Board tab to read them.</p></div>' +
       '<div class="card"><h2>Rows the filter picks</h2><p class="lead">Lending protocols at or above $100M of TVL: the first ' + top.length + ' by implied value.</p>' +
       '<table><thead><tr><th>#</th><th>Protocol</th><th class="num">TVL</th><th class="num">Implied</th></tr></thead><tbody>' +
       top.map(function (r) { return '<tr><td class="rank">' + r.rank + '</td><td>' + esc(r.name) + '</td><td class="num">' + fmtUsd(r.tvl_usd) + '</td><td class="num">' + fmtUsd(r.implied_value_usd) + '</td></tr>'; }).join('') +
       '</tbody></table></div></div>';
+  }
+
+  // ---- ledger -----------------------------------------------------------------------------
+  function drawLedger() {
+    var L = DATA.ledger;
+    app.innerHTML = '<div class="card"><h2>The ledger: all ' + L.total + ' snapshot protocols</h2>' +
+      '<p class="lead">Every protocol in the sealed snapshot sits in exactly one bucket, so nothing is counted twice and nothing is missing. The lines add up to ' + L.sum + ', ' + (L.balanced ? 'the snapshot\'s own count' : 'which does not match the snapshot') + '.</p>' +
+      '<table><thead><tr><th>Bucket</th><th class="num">Protocols</th><th class="num">Share</th><th>What it is</th></tr></thead><tbody>' +
+      L.lines.map(function (l) {
+        return '<tr><td>' + esc(l.label) + '</td><td class="num final">' + l.n + '</td><td class="num">' + (100 * l.n / L.total).toFixed(1) + '%</td><td class="faint">' + esc(l.note) + '</td></tr>';
+      }).join('') +
+      '<tr><td><b>Total</b></td><td class="num final">' + L.sum + '</td><td class="num">100.0%</td><td class="faint">' + (L.balanced ? 'balanced' : 'unbalanced') + '</td></tr>' +
+      '</tbody></table></div>';
   }
 
   // ---- ghosts -----------------------------------------------------------------------------
@@ -406,6 +460,7 @@
     else if (state.tab === 'brackets') drawBrackets();
     else if (state.tab === 'ablation') drawAblation();
     else if (state.tab === 'farm') drawFarm();
+    else if (state.tab === 'ledger') drawLedger();
     else if (state.tab === 'ghosts') drawGhosts();
     else drawLive();
     app.removeAttribute('aria-busy');

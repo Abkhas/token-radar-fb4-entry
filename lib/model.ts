@@ -211,6 +211,7 @@ export interface BoardRow {
   };
   fork: ForkScenario;
   proof: Proof;
+  farm_economics: FarmEconomics;
   farm_steps: string[];
 }
 
@@ -232,6 +233,7 @@ export interface RadarRow {
   peer: PeerOdds;
   fork: ForkScenario;
   proof: Proof;
+  economics: FarmEconomics;
   farm: string[];
 }
 
@@ -257,6 +259,39 @@ export interface LiveRow {
   multiple: number | null;
 }
 
+/**
+ * What one gentle position costs and what its receipt is worth: the deposit, the gas the ten steps
+ * spend (one-time transactions plus one action a week for the hold), and the receipt's value under
+ * the board's own multiple and under the peer group's interquartile multiples. The airdrop is the
+ * return; these are the costs and the receipt alone.
+ */
+export interface FarmEconomics {
+  deposit_usd: number;
+  hold_days: number;
+  weeks: number;
+  gas_usd: number;
+  model_multiple: number;
+  token_value_usd: number;
+  peer_low_usd: number;
+  peer_mid_usd: number;
+  peer_high_usd: number;
+}
+
+/** One line of the 758-protocol ledger: protocols in one bucket, and what the bucket means. */
+export interface LedgerLine {
+  label: string;
+  n: number;
+  note: string;
+}
+
+/** Every snapshot protocol in exactly one bucket: the lines add up to the snapshot's size. */
+export interface Ledger {
+  total: number;
+  lines: LedgerLine[];
+  sum: number;
+  balanced: boolean;
+}
+
 /** A saved farm strategy: the gentle receipt route and the rows it picks. */
 export interface FarmStrategy {
   name: string;
@@ -267,6 +302,8 @@ export interface FarmStrategy {
   capital_usd: number;
   capital_large_usd: number;
   max_hold_days: number;
+  /** The economics of the route on the top row: deposit, gas, hold and the receipt's value. */
+  economics: FarmEconomics;
   steps: string[];
   filter: { category: string | null; min_tvl_usd: number };
   matches: number;
@@ -304,6 +341,7 @@ export interface RadarData {
   rows: RadarRow[];
   ghosts: GhostRow[];
   live: LiveRow[];
+  ledger: Ledger;
   farm: FarmStrategy;
 }
 
@@ -676,6 +714,35 @@ function holdDaysFor(age: number | null): number {
   return Math.min(base, 45);
 }
 
+/** Gas one gentle position spends: the one-time transactions plus one weekly action for the hold. */
+function gasFor(weeks: number): number {
+  return 3 + 4 + 2 + 2 * weeks + 3;
+}
+
+/**
+ * The economics of one gentle position: the deposit, the gas the ten steps spend, the hold, and what
+ * the deposit's TVL is worth at the board's multiple and at the peer group's interquartile multiples.
+ * The receipt is a claim on the deposit itself; the airdrop is the return, and the gas is what it has
+ * to beat.
+ */
+export function economicsFor(p: SnapshotProtocol, age: number | null, multiple: number, fork: ForkScenario): FarmEconomics {
+  const deposit = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const weeks = Math.ceil(hold / 7);
+  const at = (m: number): number => Math.max(1, Math.round(deposit * m));
+  return {
+    deposit_usd: deposit,
+    hold_days: hold,
+    weeks,
+    gas_usd: gasFor(weeks),
+    model_multiple: round6(multiple),
+    token_value_usd: at(multiple),
+    peer_low_usd: at(fork.multiple_low),
+    peer_mid_usd: at(fork.multiple_mid),
+    peer_high_usd: at(fork.multiple_high),
+  };
+}
+
 /** The category's one action, in the words a farmer can follow. */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
@@ -792,7 +859,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   const scored = [...chosen.values()].map((p) => ({ p, v: valueOf(p, snapshot.as_of, calibration, model, groups) }));
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map(({ p, v }, i) => ({
+  return scored.map(({ p, v }, i) => {
+    const fork = forkOf(p, groups);
+    return {
     rank: i + 1,
     slug: p.slug,
     name: p.name,
@@ -821,10 +890,12 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       growth_multiplier: round6(v.growth),
       age_multiplier: round6(v.age_mult),
     },
-    fork: forkOf(p, groups),
+    fork,
     proof: { tvl_usd: p.tvl_usd, multiple: v.multiple, peer_multiplier: v.peer.multiplier, growth_multiplier: round6(v.growth), age_multiplier: round6(v.age_mult) },
+    farm_economics: economicsFor(p, v.age, v.multiple, fork),
     farm_steps: farmSteps(p, v.age).map(stepText),
-  }));
+    };
+  });
 }
 
 /** Rank correlation (Spearman) of two equal-length lists. */
@@ -1044,8 +1115,44 @@ export function ghostRows(snapshot: Snapshot): GhostRow[] {
     });
 }
 
-/** The saved farm strategy: the gentle receipt route, and the rows its filter picks. */
-export function farmStrategy(rows: BoardRow[], steps: string[]): FarmStrategy {
+/**
+ * The ledger: every snapshot protocol in exactly one bucket, so the page can say where all 758 went.
+ * A pre-token protocol is on the board, a ghost, or past the early cap; a token-bearing one is in the
+ * live view, past its row cap, or an exchange record set aside from it.
+ */
+export function ledgerOf(snapshot: Snapshot, board: BoardRow[], live: LiveRow[]): Ledger {
+  const onBoard = new Set(board.map((r) => r.slug));
+  const shown = new Set(live.map((r) => r.slug));
+  let boardN = 0;
+  let ghostN = 0;
+  let earlyN = 0;
+  let liveN = 0;
+  let beyondN = 0;
+  let cexN = 0;
+  for (const p of snapshot.protocols) {
+    if (isPreToken(p)) {
+      if (onBoard.has(p.slug)) boardN++;
+      else if (ghostReason(p) !== null) ghostN++;
+      else earlyN++;
+    } else if (p.category === 'CEX') cexN++;
+    else if (shown.has(p.slug)) liveN++;
+    else beyondN++;
+  }
+  const watch = board.filter((r) => snapshot.watchlist.includes(r.slug)).length;
+  const lines: LedgerLine[] = [
+    { label: 'On the board', n: boardN, note: `${watch} watchlist protocols and ${boardN - watch} early ones, every one ranked by implied value` },
+    { label: 'Ghost records', n: ghostN, note: 'pre-token records that read as a wrapped, staked, bridge or exchange product of a token that trades' },
+    { label: 'Live tokens in the view', n: liveN, note: `token-bearing protocols in the ${LIVE_ROWS}-row Live tokens view` },
+    { label: 'Live tokens past the view', n: beyondN, note: 'token-bearing protocols the view does not list' },
+    { label: 'Exchange records', n: cexN, note: 'CEX-category protocols, set aside from the live view' },
+  ];
+  if (earlyN > 0) lines.push({ label: 'Early radar past the cap', n: earlyN, note: `pre-token protocols past the ${EARLY_ROWS}-row early cap` });
+  const sum = lines.reduce((n, l) => n + l.n, 0);
+  return { total: snapshot.protocols.length, lines, sum, balanced: sum === snapshot.protocols.length };
+}
+
+/** The saved farm strategy: the gentle receipt route, its economics, and the rows its filter picks. */
+export function farmStrategy(rows: BoardRow[], steps: string[], economics: FarmEconomics): FarmStrategy {
   const filter = { category: 'Lending', min_tvl_usd: 100_000_000 };
   const matches = rows.filter((r) => r.category === filter.category && r.tvl_usd >= filter.min_tvl_usd).length;
   return {
@@ -1056,6 +1163,7 @@ export function farmStrategy(rows: BoardRow[], steps: string[]): FarmStrategy {
     capital_usd: 50,
     capital_large_usd: 100,
     max_hold_days: 45,
+    economics,
     steps,
     filter,
     matches,
@@ -1081,6 +1189,7 @@ export function radarRow(row: BoardRow): RadarRow {
     peer: row.model.peer,
     fork: row.fork,
     proof: row.proof,
+    economics: row.farm_economics,
     farm: row.farm_steps,
   };
 }
@@ -1127,7 +1236,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     rows: board.map(radarRow),
     ghosts: ghostRows(snapshot),
     live,
-    farm: farmStrategy(board, routeSteps),
+    ledger: ledgerOf(snapshot, board, live),
+    farm: farmStrategy(board, routeSteps, board[0]!.farm_economics),
   };
   return { board, radar };
 }
