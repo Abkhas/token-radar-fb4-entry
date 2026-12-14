@@ -154,6 +154,30 @@
   }
   var PROOF = verifyBoard();
 
+  // The ledger's own proof: every line a whole count, the lines adding to the snapshot's total, and
+  // the three lines the page can count itself (board, ghosts, the live view) matching what it renders.
+  function verifyLedger() {
+    var L = DATA.ledger;
+    var bad = [], checks = 0, byLabel = {};
+    L.lines.forEach(function (l) { byLabel[l.label] = l.n; });
+    L.lines.forEach(function (l) {
+      checks++;
+      if (!(l.n >= 0) || Math.round(l.n) !== l.n) bad.push(l.label + ': ' + l.n + ' is not a whole count');
+    });
+    checks++;
+    if (L.lines.reduce(function (n, l) { return n + l.n; }, 0) !== L.total) bad.push('the lines do not add to ' + L.total);
+    checks++;
+    if (L.sum !== L.total || !L.balanced) bad.push('the ledger is not balanced: ' + L.sum + ' of ' + L.total);
+    checks++;
+    if (byLabel['On the board'] !== DATA.rows.length) bad.push('the board line is not the page\'s ' + DATA.rows.length + ' rows');
+    checks++;
+    if (byLabel['Ghost records'] !== DATA.ghost_size) bad.push('the ghost line is not the page\'s ' + DATA.ghost_size + ' ghosts');
+    checks++;
+    if (byLabel['Live tokens in the view'] !== DATA.live.length) bad.push('the live line is not the page\'s ' + DATA.live.length + ' live rows');
+    return { checks: checks, lines: L.lines.length, total: L.total, bad: bad };
+  }
+  var LEDGER_PROOF = verifyLedger();
+
   function rowChecks(r) {
     var p = rowProof(r), ok = 0, bad = [];
     Object.keys(p).forEach(function (f) { if (p[f][0] === p[f][1]) ok++; else bad.push(f); });
@@ -211,7 +235,6 @@
       '<dt>Verdict</dt><dd>' + verdictChip(e.verdict) + ' net <b>' + signedUsd(e.net_usd) + '</b> at this multiple, ' + signedUsd(e.net_per_hour_usd) + ' an hour of work; break-even ' + fmtMult(e.break_even_multiple) + '</dd>' +
       '<dt>Filter</dt><dd>' + esc(f.filter.category || 'any') + ', TVL ≥ ' + fmtUsd(f.filter.min_tvl_usd) + ' (' + f.matches + ' rows)</dd>' +
       '</dl>' +
-      '<p class="target">' + esc(f.target) + '</p>' +
       '<p class="note">The receipt is a claim on the deposit, not a token: the airdrop is the return. Open the Farm plan tab for the ten steps.</p></div>' +
       '<div class="card panel"><h2>PROOF <span class="faint">the evidence, then the method</span></h2>' +
       '<p class="formula">' + (PROOF.mismatched === 0
@@ -224,6 +247,9 @@
       '<dt>Held-out error</dt><dd>' + finalA.median_log_error.toFixed(3) + ' median, ' + finalA.p90_log_error.toFixed(3) + ' p90; the flat median gives ' + flatA.median_log_error.toFixed(3) + '</dd>' +
       '<dt>Within 2x</dt><dd>' + pct(finalA.within_2x) + ' of the ' + cal.live_n + ' tokens, Spearman rank ' + finalA.rank_correlation.toFixed(3) + '</dd>' +
       '<dt>Calibration</dt><dd>' + fmtMult(cal.global_median) + ' median multiple over ' + cal.live_n + ' live tokens, ' + cal.knots.length + ' brackets</dd>' +
+      '<dt>Ledger</dt><dd>' + (LEDGER_PROOF.bad.length === 0
+        ? LEDGER_PROOF.checks + ' checks over ' + LEDGER_PROOF.lines + ' lines, 0 mismatched: the lines add to ' + LEDGER_PROOF.total + ', and the board, ghost and live lines are the page\'s own counts'
+        : LEDGER_PROOF.bad.join('; ')) + '</dd>' +
       '</dl>' +
       '<p class="note">Every number is a held-out one: fit on ' + (cal.live_n - 1) + ' live tokens, predict the one left out, for all ' + cal.live_n + '. Each row carries its own factors too: open one on the board to read its proof, its peer odds and its fork band.</p></div>' +
       '<div class="card panel"><h2>LEDGER <span class="faint">' + DATA.ledger.total + ' protocols, one bucket each</span></h2>' +
@@ -329,9 +355,9 @@
     html += '<div class="tablewrap"><table><thead><tr>' + COLUMNS.map(function (c) {
       return '<th data-sort="' + c.key + '" class="' + (c.num ? 'num ' : '') + (state.sort === c.key ? 'sorted' : '') + '">' + esc(c.label) + (state.sort === c.key ? (state.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>';
     }).join('') + '</tr></thead><tbody>' + page.map(function (r) {
-      return '<tr data-slug="' + esc(r.slug) + '">' +
+      return         '<tr data-slug="' + esc(r.slug) + '"' + (r.not_subject ? ' class="tokenrow"' : '') + '>' +
         '<td class="rank">' + r.rank + '</td>' +
-        '<td class="name">' + esc(r.name) + '<span class="sub">' + esc(r.chains.slice(0, 3).join(', ') || 'no chain listed') + '</span></td>' +
+        '<td class="name">' + esc(r.name) + (r.not_subject ? ' <span class="badge token">token record</span>' : '') + '<span class="sub">' + esc(r.chains.slice(0, 3).join(', ') || 'no chain listed') + '</span></td>' +
         '<td>' + esc(r.category || 'Other') + '</td>' +
         '<td class="num">' + fmtUsd(r.tvl_usd) + '</td>' +
         '<td class="num flash">' + fmtMult(r.multiple) + '</td>' +
@@ -340,7 +366,7 @@
         '<td class="num">' + fmtTerm(r.proof.age_multiplier) + '</td>' +
         '<td class="num"><b>' + fmtUsd(r.implied_value_usd) + '</b></td>' +
         '<td class="num low">' + fmtUsd(r.low_usd) + ' .. ' + fmtUsd(r.high_usd) + '</td>' +
-        '<td class="num farmcell">' + verdictChip(r.economics.verdict) + ' <b class="' + (r.economics.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(r.economics.net_usd) + '</b><span class="sub">' + signedUsd(r.economics.net_per_hour_usd) + '/h · break-even ' + fmtMult(r.economics.break_even_multiple) + '</span></td>' +
+        '<td class="num farmcell">' + (r.not_subject ? '<span class="sub">a token, not a launch · no farm net</span>' : verdictChip(r.economics.verdict) + ' <b class="' + (r.economics.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(r.economics.net_usd) + '</b><span class="sub">' + signedUsd(r.economics.net_per_hour_usd) + '/h · break-even ' + fmtMult(r.economics.break_even_multiple) + '</span>') + '</td>' +
         '</tr>';
     }).join('') + '</tbody></table></div>';
     html += '<div class="pager">' +
@@ -383,7 +409,7 @@
     dialog.innerHTML =
       '<button class="close" id="close-detail">Close</button>' +
       '<h3 id="detail-title">' + esc(r.name) + '</h3>' +
-      '<div class="sub">#' + r.rank + ' · ' + esc(r.category || 'Other') + ' · ' + esc(r.chains.join(', ') || 'no chain listed') + ' · tracked ' + fmtAge(r.age_days) + '</div>' +
+      '<div class="sub">#' + r.rank + ' · ' + esc(r.category || 'Other') + ' · ' + esc(r.chains.join(', ') || 'no chain listed') + ' · tracked ' + fmtAge(r.age_days) + (r.not_subject ? ' · token record, kept for watchlist coverage: not a launch subject' : '') + '</div>' +
       '<div class="grid">' +
       '<div class="box"><h4>Proof: the evidence, then the arithmetic</h4><div class="proof">' +
       'this row: <b>' + rc.ok + ' of ' + rc.total + ' fields</b> match the board ' +
@@ -409,6 +435,11 @@
       'the airdrop at this multiple: <b>$' + r.economics.token_value_usd + '</b> (' + fmtMult(r.economics.model_multiple) + '), the receipt returns the deposit<br>' +
       'peer band p25..p75: $' + r.economics.peer_low_usd + ' .. $' + r.economics.peer_high_usd + ' (mid $' + r.economics.peer_mid_usd + '), net ' + signedUsd(r.economics.band_net_low_usd) + ' .. ' + signedUsd(r.economics.band_net_high_usd) +
       '</div></div>' +
+      '<div class="box wide"><h4>Farm desk, row by row <span class="faint">the whole hold at this row\'s numbers</span></h4><div class="deskdays"><table><thead><tr><th class="num">Day</th><th>What happens</th><th class="num">Gas</th><th class="num">Gas to date</th><th class="num">Hours to date</th><th class="num">Airdrop</th><th class="num">Net</th></tr></thead><tbody>' +
+      deskDays(r.economics.deposit_usd, r.economics.model_multiple, r.economics.hold_days, 2, 10).map(function (d) {
+        return '<tr class="' + (d.gas_usd === 0 ? 'hold' : 'act') + '"><td class="num">' + d.day + '</td><td>' + esc(d.action) + '</td><td class="num">' + (d.gas_usd === 0 ? '·' : '$' + d.gas_usd) + '</td><td class="num">$' + d.gas_cum_usd + '</td><td class="num">' + d.hours_cum + '</td><td class="num">$' + d.airdrop_usd + '</td><td class="num ' + (d.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(d.net_usd) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="note">Day ' + r.economics.hold_days + ' totals ' + signedUsd(r.economics.net_usd) + ', the summary\'s net: $' + r.economics.deposit_usd + ' deposit, $2 a weekly action, 10 minutes an action.</p></div>' +
       '<div class="box wide"><h4>Farm plan (gentle receipt route, 10 steps)</h4><ol>' + r.farm.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol></div>' +
       '</div>';
     document.getElementById('close-detail').addEventListener('click', function () { dialog.close(); });
@@ -521,7 +552,7 @@
     return '<table><thead><tr><th>#</th><th>Protocol</th><th class="num">TVL</th><th class="num">Deposit</th><th class="num">Gas</th><th class="num">Hold</th><th class="num">Multiple</th><th class="num">Airdrop</th><th class="num">Net</th><th class="num">Net / h</th><th class="num">Break-even</th><th>Verdict</th></tr></thead><tbody>' +
       rows.map(function (r) {
         var e = r.economics;
-        return '<tr><td class="rank">' + r.rank + '</td><td>' + esc(r.name) + '</td><td class="num">' + fmtUsd(r.tvl_usd) + '</td><td class="num">$' + e.deposit_usd + '</td><td class="num">$' + e.gas_usd + '</td><td class="num">' + e.hold_days + 'd</td><td class="num">' + fmtMult(e.model_multiple) + '</td><td class="num">$' + e.token_value_usd + '</td><td class="num ' + (e.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(e.net_usd) + '</td><td class="num ' + (e.net_per_hour_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(e.net_per_hour_usd) + '</td><td class="num">' + fmtMult(e.break_even_multiple) + '</td><td>' + verdictChip(e.verdict) + '</td></tr>';
+        return '<tr' + (r.not_subject ? ' class="tokenrow"' : '') + '><td class="rank">' + r.rank + '</td><td>' + esc(r.name) + (r.not_subject ? ' <span class="badge token">token record</span>' : '') + '</td><td class="num">' + fmtUsd(r.tvl_usd) + '</td><td class="num">$' + e.deposit_usd + '</td><td class="num">$' + e.gas_usd + '</td><td class="num">' + e.hold_days + 'd</td><td class="num">' + fmtMult(e.model_multiple) + '</td><td class="num">$' + e.token_value_usd + '</td><td class="num ' + (e.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(e.net_usd) + '</td><td class="num ' + (e.net_per_hour_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(e.net_per_hour_usd) + '</td><td class="num">' + fmtMult(e.break_even_multiple) + '</td><td>' + (r.not_subject ? '<span class="badge token">already trades</span>' : verdictChip(e.verdict)) + '</td></tr>';
       }).join('') + '</tbody></table>';
   }
 
@@ -537,7 +568,6 @@
     app.innerHTML = '<div class="farm">' +
       '<div class="card"><h2>' + esc(f.name) + '</h2><p class="lead">A saved strategy: the profile, the route and the filter it keeps. ' + f.matches + ' board rows match it, ' + paying + ' of them with a verdict above thin. The ten steps below are the route for the top row, ' + esc(best.name) + '.</p>' +
       '<dl class="kv"><dt>Profile</dt><dd>' + esc(f.profile) + '</dd><dt>Route</dt><dd>' + esc(f.route) + '</dd><dt>Capital</dt><dd>$' + f.capital_usd + ' (under $1B TVL), $' + f.capital_large_usd + ' above</dd><dt>Max hold</dt><dd>' + f.max_hold_days + ' days</dd><dt>Filter</dt><dd>' + esc(f.filter.category || 'any') + ', TVL ≥ ' + fmtUsd(f.filter.min_tvl_usd) + '</dd></dl>' +
-      '<p class="target">' + esc(f.target) + '</p>' +
       '<h2 style="margin-top:14px">The ten steps</h2><ol>' + f.steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '<p class="note">Every board row carries its own version of these steps: open a row on the Board tab to read them.</p></div>' +
       '<div class="card"><h2>Per-row verdict: net and net per hour</h2><p class="lead">Net is the airdrop at the row\'s own multiple minus its gas (the receipt returns the deposit); per hour divides it by the hours of your own time the ten steps take. Break-even is the multiple at which the airdrop alone repays the gas. Across the p25..p75 band: <b>' + count.pays + '</b> pay, <b>' + count.maybe + '</b> maybe, <b>' + count.thin + '</b> thin; <b>' + positive + '</b> rows have a positive net at their own multiple.</p>' +
@@ -581,6 +611,21 @@
       days.push({ day: day, action: action, gas_usd: gas, gas_cum_usd: gasCum, hours_cum: Math.round(minsCum / 60 * 100) / 100, airdrop_usd: airdrop, net_usd: airdrop - gasCum });
     }
     return days;
+  }
+
+  // Every board row's own desk, at its numbers: the plan re-summed, the net, the break-even multiple
+  // and whether that multiple sits inside the row's hold. The same formulas as the desk above, so
+  // each row's plan is exposed, not just the picked one's.
+  function rowPlans() {
+    return DATA.rows.map(function (r) {
+      var e = r.economics;
+      var days = deskDays(e.deposit_usd, e.model_multiple, e.hold_days, 2, 10);
+      var last = days[days.length - 1];
+      var be = Math.round((last.gas_cum_usd / e.deposit_usd) * 1e6) / 1e6;
+      var beDay = null;
+      for (var i = 0; i < days.length; i++) if (days[i].net_usd >= 0) { beDay = days[i].day; break; }
+      return { slug: r.slug, rank: r.rank, name: r.name, multiple: e.model_multiple, hold_days: e.hold_days, gas_usd: last.gas_cum_usd, hours: last.hours_cum, airdrop_usd: last.airdrop_usd, net_usd: last.net_usd, per_hour_usd: last.hours_cum > 0 ? Math.round(last.net_usd / last.hours_cum) : 0, break_even: be, inside: beDay !== null, be_day: beDay, not_subject: !!r.not_subject };
+    });
   }
 
   function deskCsv(days) {
@@ -657,7 +702,13 @@
       '<div class="card"><h2>Day by day <span class="faint">' + m.hold_days + ' days</span></h2>' +
       '<div id="desk-days" class="tablewrap deskdays"></div>' +
       '<h2 style="margin-top:14px">Export</h2><div class="export"><button class="dl" id="desk-dl">Download CSV</button><span class="faint">the table above, one line a day</span></div>' +
-      '<textarea class="csv" id="desk-csv" readonly aria-label="The day table as CSV"></textarea></div></div>';
+      '<textarea class="csv" id="desk-csv" readonly aria-label="The day table as CSV"></textarea></div>' +
+      '<div class="card deskall"><h2>Every row <span class="faint">each plan re-summed, exposed</span></h2>' +
+      '<p class="lead">The same formulas as the picked row, run on every board row at its own numbers: the last day\'s net, the gas it pays, the multiple it needs to break even, and the day it first turns positive inside its hold.</p>' +
+      '<div class="tablewrap deskrows"><table><thead><tr><th class="num">#</th><th>Row</th><th class="num">Multiple</th><th class="num">Hold</th><th class="num">Gas</th><th class="num">Hours</th><th class="num">Airdrop</th><th class="num">Net</th><th class="num">Per hour</th><th class="num">Break-even</th><th>Day</th></tr></thead><tbody>' +
+      rowPlans().map(function (d) {
+        return '<tr' + (d.not_subject ? ' class="tokenrow"' : '') + '><td class="num rank">' + d.rank + '</td><td>' + esc(d.name) + '</td><td class="num">' + fmtMult(d.multiple) + '</td><td class="num">' + d.hold_days + 'd</td><td class="num">$' + d.gas_usd + '</td><td class="num">' + d.hours + '</td><td class="num">$' + d.airdrop_usd + '</td><td class="num ' + (d.net_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(d.net_usd) + '</td><td class="num ' + (d.per_hour_usd >= 0 ? 'netpos' : 'netneg') + '">' + signedUsd(d.per_hour_usd) + '</td><td class="num">' + fmtMult(d.break_even) + '</td><td>' + (d.inside ? '<span class="badge wl">day ' + d.be_day + '</span>' : '<span class="badge">outside</span>') + '</td></tr>';
+      }).join('') + '</tbody></table></div></div>';
     renderDesk(m);
     document.getElementById('desk-row').addEventListener('change', function (e) { seedDesk(e.target.value); drawDesk(); });
     document.getElementById('desk-reset').addEventListener('click', function () { seedDesk(desk.slug); drawDesk(); });

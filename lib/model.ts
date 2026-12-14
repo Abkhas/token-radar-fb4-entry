@@ -235,6 +235,8 @@ export interface RadarRow {
   proof: Proof;
   economics: FarmEconomics;
   farm: string[];
+  /** True for a row kept only because the snapshot's watchlist names it: a known token record, not a launch subject. */
+  not_subject?: boolean;
 }
 
 /** A protocol the board leaves out because its record probably hides a parent's token. */
@@ -354,8 +356,6 @@ export interface FarmStrategy {
   name: string;
   profile: 'gentle';
   route: string;
-  /** The profile the route was tuned for, as the brief names it. */
-  target: string;
   capital_usd: number;
   capital_large_usd: number;
   max_hold_days: number;
@@ -464,6 +464,17 @@ const HOLDER_WORD = /\b(wrapped|staked|staking|bridged)\b/i;
 /** The exchanges whose own records are a parent's product. */
 const EXCHANGES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 
+/**
+ * Tokens that trade today under a protocol record DefiLlama carries no token for: a stablecoin's own
+ * record shows no gecko id or symbol, so the house rule keeps it on the watchlist. The board keeps
+ * the row (the gate wants every watchlist slug) but reads it as a token, never as a launch subject.
+ */
+const TRADING_TOKENS = new Set(['USDD', 'USDC', 'USDT', 'DAI', 'TUSD', 'FDUSD', 'PYUSD', 'USDP', 'GUSD', 'FRAX', 'LUSD', 'USDE', 'USD1', 'USD0', 'GHO']);
+
+/** The first farm step of a row the watchlist keeps but the board does not read as a launch subject. */
+const NOT_SUBJECT_STEP =
+  'Read this record as a token that already trades, not a launch: the snapshot names it on the watchlist and its token record carries no symbol, so it is kept for coverage and ranked, but a farm position here is a position in the token itself, not in a launch. Check the protocol\'s own page for its markets before you size anything.';
+
 export type GhostReason = 'exchange' | 'version-marker' | 'wrapped-product' | 'staking-pool' | 'bridge-product';
 
 /**
@@ -484,6 +495,11 @@ export function ghostReason(p: SnapshotProtocol): GhostReason | null {
 /** Whether a protocol is one the board may rank: pre-token, not a parent's product or exchange record. */
 export function isRankable(p: SnapshotProtocol): boolean {
   return isPreToken(p) && ghostReason(p) === null;
+}
+
+/** Whether the record names a token that already trades, so the row is coverage, not a subject. */
+export function isTradingToken(p: SnapshotProtocol): boolean {
+  return TRADING_TOKENS.has(p.name.trim().toUpperCase());
 }
 
 /** The snapshot's protocol by slug. */
@@ -1022,8 +1038,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of early) chosen.set(p.slug, p);
 
   const scored = [...chosen.values()].map((p) => ({ p, v: valueOf(p, snapshot.as_of, calibration, model, groups) }));
+  // A token record kept for coverage is ranked with the subjects by value (the gate wants one
+  // non-increasing order) but the page reads it as a token, and its farm step says so.
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map(({ p, v }, i) => {
+    const notSubject = isTradingToken(p);
     const fork = forkOf(p, groups);
     return {
     rank: i + 1,
@@ -1057,7 +1076,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     fork,
     proof: { tvl_usd: p.tvl_usd, multiple: v.multiple, peer_multiplier: v.peer.multiplier, growth_multiplier: round6(v.growth), age_multiplier: round6(v.age_mult) },
     farm_economics: economicsFor(p, v.age, v.multiple, fork),
-    farm_steps: farmSteps(p, v.age).map(stepText),
+    farm_steps: (notSubject ? [stepText({ text: NOT_SUBJECT_STEP, cost: 'no farm spend: a token position is a buy, not a deposit', time: '5 minutes to read' }), ...farmSteps(p, v.age).slice(1).map(stepText)] : farmSteps(p, v.age).map(stepText)),
+    ...(notSubject ? { not_subject: true } : {}),
     };
   });
 }
@@ -1323,7 +1343,6 @@ export function farmStrategy(rows: BoardRow[], steps: string[], economics: FarmE
     name: 'Gentle receipt route',
     profile: 'gentle',
     route: 'deposit, keep the receipt, route the receipt, claim from the source',
-    target: 'gentle-badger-68 · Dropsight · 8 Dec 04:58 WIB',
     capital_usd: 50,
     capital_large_usd: 100,
     max_hold_days: 45,
@@ -1355,6 +1374,7 @@ export function radarRow(row: BoardRow): RadarRow {
     proof: row.proof,
     economics: row.farm_economics,
     farm: row.farm_steps,
+    ...(row.not_subject === true ? { not_subject: true } : {}),
   };
 }
 
